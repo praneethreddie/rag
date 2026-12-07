@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RAG Document Q&A Assistant</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --panel: #1e293b;
+      --panel-light: #334155;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #3b82f6;
+      --accent-hover: #2563eb;
+      --success: #10b981;
+      --border: #334155;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+    header {
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      padding: 14px 24px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    header h1 { font-size: 1.1rem; font-weight: 600; }
+    .upload-bar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    input[type="file"] {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 6px 10px;
+      border-radius: 6px;
+      font-size: 0.85rem;
+    }
+    button {
+      background: var(--accent);
+      color: white;
+      border: none;
+      padding: 8px 14px;
+      border-radius: 6px;
+      font-size: 0.88rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+    button:hover:not(:disabled) { background: var(--accent-hover); }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    #upload-status {
+      font-size: 0.82rem;
+      color: var(--muted);
+    }
+    #chat-container {
+      flex: 1;
+      overflow-y: auto;
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      max-width: 900px;
+      width: 100%;
+      margin: 0 auto;
+    }
+    .msg {
+      max-width: 82%;
+      padding: 12px 16px;
+      border-radius: 12px;
+      line-height: 1.5;
+      font-size: 0.95rem;
+      white-space: pre-wrap;
+    }
+    .msg.user {
+      align-self: flex-end;
+      background: var(--accent);
+      color: white;
+      border-bottom-right-radius: 2px;
+    }
+    .msg.bot {
+      align-self: flex-start;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-bottom-left-radius: 2px;
+    }
+    .citations {
+      margin-top: 10px;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+      font-size: 0.8rem;
+      color: var(--muted);
+    }
+    .citations summary {
+      cursor: pointer;
+      color: #60a5fa;
+      font-weight: 500;
+    }
+    .citation-item {
+      margin-top: 6px;
+      padding: 6px 8px;
+      background: var(--bg);
+      border-radius: 6px;
+      border-left: 3px solid var(--accent);
+    }
+    .input-area {
+      background: var(--panel);
+      border-top: 1px solid var(--border);
+      padding: 14px 24px;
+    }
+    .input-form {
+      max-width: 900px;
+      margin: 0 auto;
+      display: flex;
+      gap: 10px;
+    }
+    .input-form input[type="text"] {
+      flex: 1;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 10px 14px;
+      border-radius: 8px;
+      font-size: 0.95rem;
+      outline: none;
+    }
+    .input-form input[type="text"]:focus { border-color: var(--accent); }
+    .input-form select {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 0 10px;
+      border-radius: 8px;
+      font-size: 0.85rem;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>📄 RAG Document Q&A</h1>
+    <div class="upload-bar">
+      <input type="file" id="pdf-file" accept=".pdf" />
+      <button id="upload-btn" onclick="uploadPDF()">Upload & Index</button>
+      <span id="upload-status">No document uploaded yet</span>
+    </div>
+  </header>
+
+  <main id="chat-container">
+    <div class="msg bot">Upload a PDF above, then ask any question about its contents.</div>
+  </main>
+
+  <footer class="input-area">
+    <form class="input-form" onsubmit="askQuestion(event)">
+      <input type="text" id="question-input" placeholder="Ask a question about your uploaded PDF..." required />
+      <select id="topk-select" title="Top-K chunks retrieved">
+        <option value="3">Top-3</option>
+        <option value="4" selected>Top-4</option>
+        <option value="6">Top-6</option>
+      </select>
+      <button type="submit" id="ask-btn">Send</button>
+    </form>
+  </footer>
+
+  <script>
+    const chatContainer = document.getElementById("chat-container");
+
+    function appendMessage(text, sender, citations = []) {
+      const div = document.createElement("div");
+      div.className = `msg ${sender}`;
+      div.textContent = text;
+
+      if (citations.length > 0) {
+        const details = document.createElement("details");
+        details.className = "citations";
+        const summary = document.createElement("summary");
+        summary.textContent = `View ${citations.length} Source Citation(s)`;
+        details.appendChild(summary);
+
+        citations.forEach((c) => {
+          const item = document.createElement("div");
+          item.className = "citation-item";
+          item.innerHTML = `<strong>[Source ${c.source_id}] ${c.source} (Page ${c.page})</strong> — score: ${c.relevance_score}<br><em>"${c.snippet}"</em>`;
+          details.appendChild(item);
+        });
+        div.appendChild(details);
+      }
+
+      chatContainer.appendChild(div);
+      chatContainer.scrollTop = chatContainer.scrollHeight;
+      return div;
+    }
+
+    async function uploadPDF() {
+      const fileInput = document.getElementById("pdf-file");
+      const statusEl = document.getElementById("upload-status");
+      const uploadBtn = document.getElementById("upload-btn");
+
+      if (!fileInput.files.length) {
+        alert("Please select a PDF file first.");
+        return;
+      }
+
+      const formData = new FormData();
+      formData.append("file", fileInput.files[0]);
+
+      uploadBtn.disabled = true;
+      statusEl.style.color = "#94a3b8";
+      statusEl.textContent = "Indexing PDF...";
+
+      try {
+        const res = await fetch("/ingest", { method: "POST", body: formData });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Upload failed");
+
+        statusEl.style.color = "#10b981";
+        statusEl.textContent = `Indexed "${data.filename}" (${data.pages_loaded} pages, ${data.chunks_indexed} chunks)`;
+        appendMessage(`Document "${data.filename}" is indexed and ready for questions.`, "bot");
+      } catch (err) {
+        statusEl.style.color = "#f87171";
+        statusEl.textContent = `Error: ${err.message}`;
+      } finally {
+        uploadBtn.disabled = false;
+      }
+    }
+
+    async function askQuestion(event) {
+      event.preventDefault();
+      const input = document.getElementById("question-input");
+      const askBtn = document.getElementById("ask-btn");
+      const topK = parseInt(document.getElementById("topk-select").value, 10);
+      const question = input.value.trim();
+      if (!question) return;
+
+      appendMessage(question, "user");
+      input.value = "";
+      askBtn.disabled = true;
+
+      const loadingMsg = appendMessage("Searching documents...", "bot");
+
+      try {
+        const res = await fetch("/ask", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ question, top_k: topK }),
+        });
+        const data = await res.json();
+        loadingMsg.remove();
+
+        if (!res.ok) throw new Error(data.detail || "Query failed");
+        appendMessage(data.answer, "bot", data.citations || []);
+      } catch (err) {
+        loadingMsg.textContent = `Error: ${err.message}`;
+      } finally {
+        askBtn.disabled = false;
+        input.focus();
+      }
+    }
+  </script>
+</body>
+</html>

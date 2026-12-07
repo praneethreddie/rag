@@ -1,0 +1,12 @@
+.env
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# Uploaded documents and generated vector database
+data/
+chroma_db/
+
+.pytest_cache/
+.coverage
